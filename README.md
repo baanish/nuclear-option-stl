@@ -1,22 +1,26 @@
 # Nuclear Option to STL
 
-Export an aircraft, helicopter, missile, bomb or pod from your own Steam copy of Nuclear Option. The game can stay closed. **Check the sliced layers before printing.** The STL preserves the game's separate parts, not a watertight solid.
+Turn the aircraft, helicopters, missiles, bombs and pods in your own Steam copy of Nuclear Option into STLs. The game can stay closed.
 
-## Export a Revoker
+## Export everything
 
 With 64-bit Python 3.13 on Windows, open a terminal in this folder and run:
 
 ```powershell
 python -m pip install -r requirements.txt
-python nuclear_option_stl.py list
-python nuclear_option_stl.py export "FS-12 Revoker" --scale 1:72
+python nuclear_option_stl.py "C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option"
 ```
 
-This writes `output/Fighter1.stl`, about 221 mm long. Use the key or name from `list`, or a unique part of the name. Existing files are never overwritten.
+Use your game folder, or omit it to find Steam automatically. Look in `output` for the models, each scaled to 150 mm nose to tail. Existing files are skipped. For a fresh set, add `--output "my-prints"`.
 
-- For a specific nose-to-tail length instead of a scale, use `--length 180` (millimetres). The default scale is `1:72`.
-- To change the output folder, add `--output "my-prints"`.
-- If Steam detection fails, add `--game "D:\SteamLibrary\steamapps\common\Nuclear Option"` to either command, using your game's folder.
+For one model at a different size:
+
+```powershell
+python nuclear_option_stl.py --list
+python nuclear_option_stl.py --model Revoker --scale 1:72 --output "my-prints"
+```
+
+Use `--length 180` instead of `--scale` for a 180 mm model.
 
 ## What it reads and writes
 
@@ -26,8 +30,8 @@ The script reads Steam's install path and library list, then Unity assets and ma
 
 The script uses the highest-detail exterior in its saved pose, omits landing gear and closes the gear doors. Some wings and rotors are stored folded. It doesn't run animations or add a weapon loadout.
 
-`--thickness 0.8` gives isolated flat sheets and gently curved single skins 0.8 mm of depth **after scaling**. Use `--thickness 0` to skip this. The setting isn't a minimum wall thickness: it leaves already thin solids, sharply curved surfaces and sheets joined to larger meshes alone.
+The script builds a skin around the triangles, keeps the largest connected outer surface and restores the requested length. `--thickness 1` sets a nominal 1 mm skin in print space. This rounds edges and can close narrow gaps. Very large models use a coarser grid. Detached details can disappear.
 
-Holes, overlapping shells and internal faces remain. OrcaSlicer 2.3 generated toolpaths for a 1:72 Revoker but left large gaps in both wings. Inspect the toolpaths and repair the mesh if needed.
+Check the layers in your slicer. `--raw` exports the original open surfaces instead of rebuilding them. These are for editing: even a slicer's hole repair can leave gaps through the wings.
 
-No game content is included. Keep exported models for personal use.
+No game content is included. Keep exported models for personal use. MeshLib's pip distribution is licensed for noncommercial, evaluation and educational use.

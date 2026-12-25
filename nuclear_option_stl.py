@@ -1,15 +1,13 @@
-"""Export a stock Nuclear Option aircraft or weapon to a binary STL."""
+"""Export Nuclear Option aircraft and weapons as binary STLs."""
 
 import argparse
 import os
 import re
-import struct
 from pathlib import Path
 
 import numpy as np
 import UnityPy
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
+from meshlib import mrmeshpy as mr, mrmeshnumpy as mesh_numpy
 from scipy.spatial.transform import Rotation
 from UnityPy.helpers.MeshHelper import MeshHandler
 from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
@@ -171,136 +169,91 @@ def assemble(prefab):
     return np.concatenate(triangles)
 
 
-def size_model(triangles, length, scale):
-    if length is not None:
-        factor = length / np.ptp(triangles[:, :, 1])
-    else:
-        if not scale.startswith("1:") or float(scale[2:]) <= 0:
-            raise ValueError("Use a positive scale such as 1:72.")
-        factor = 1000 / float(scale[2:])
-    if not np.isfinite(factor) or factor <= 0:
-        raise ValueError("Scale and length must be positive.")
-    triangles *= factor
+def solid_surface(mesh, thickness):
+    # Distance to either side of a triangle works even on open or reversed skins.
+    # Bound the grid resolution for very large scale models.
+    size = mesh.computeBoundingBox().size()
+    settings = mr.OffsetParameters()
+    settings.signDetectionMode = mr.SignDetectionMode.Unsigned
+    settings.voxelSize = max(max(size.x, size.y, size.z) / 1050, min(0.2, thickness / 4))
+    radius = max(thickness / 2, 1.5 * settings.voxelSize)
+    shells = mr.offsetMesh(mesh, radius, settings)
+
+    # The largest outward shell encloses the aircraft. Interior skins and
+    # disconnected specks would otherwise become extra parts in the slicer.
+    outside = mr.FaceBitSet()
+    mr.MeshComponents.getLargestComponentVolume(
+        shells, selection=mr.MeshComponents.VolumeSelection.Positive, largestComponent=outside
+    )
+    solid = shells.cloneRegion(outside)
+    simplify = mr.DecimateSettings()
+    simplify.maxError = settings.voxelSize * 0.15
+    simplify.subdivideParts = 8
+    mr.decimateMesh(solid, simplify)
+    if not solid.topology.isClosed() or solid.volume() <= 0:
+        raise ValueError("Could not build a closed surface.")
+    return solid
 
 
-def thicken_sheet(vertices, faces, thickness):
-    part = vertices[faces]
-    a, b, c = part.transpose(1, 0, 2)
-    normals = np.cross(b - a, c - a)
-    lengths = np.linalg.norm(normals, axis=1)
-    largest = lengths.argmax()
-    if lengths[largest] == 0:
-        return part
-    normal = normals[largest] / lengths[largest]
-    # A single skin can bow slightly. Don't extrude a part that wraps
-    # around or already has a separate underside.
-    facing = normals @ normal
-    flat = np.ptp(part @ normal) < 0.0001
-    if not flat and np.any(facing < 0.95 * lengths):
-        return part
+def export_model(prefab, path, args):
+    vertices = assemble(prefab).reshape(-1, 3)
+    source_length = np.ptp(vertices[:, 1])
+    length = source_length * 1000 / args.scale if args.scale else args.length
+    vertices *= length / source_length
+    faces = np.arange(len(vertices), dtype=np.int32).reshape(-1, 3)
+    mesh = mesh_numpy.meshFromFacesVerts(faces, vertices.astype(np.float32))
+    if not args.raw:
+        mesh = solid_surface(mesh, args.thickness)
 
-    # A two-sided sheet can use different diagonals on the back. Keep one
-    # side, offset both ways and join only edges used by one triangle.
-    front = np.unique(faces[facing > 0], axis=0)
-    edges = front[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
-    _, first, counts = np.unique(np.sort(edges, axis=1), axis=0,
-                                 return_index=True, return_counts=True)
-    left, right = vertices[edges[first[counts == 1]]].transpose(1, 0, 2)
-    offset = normal * (thickness / 2)
-    return np.concatenate([
-        vertices[front] + offset, vertices[front[:, ::-1]] - offset,
-        np.stack([right + offset, left + offset, left - offset], axis=1),
-        np.stack([right + offset, left - offset, right - offset], axis=1),
-    ])
-
-
-def thicken_sheets(triangles, thickness):
-    if thickness == 0:
-        return triangles
-    # Group connected faces by position so texture seams don't split a part.
-    vertices, ids = np.unique(triangles.reshape(-1, 3), axis=0, return_inverse=True)
-    faces = ids.reshape(-1, 3)
-    edges = (ids, faces[:, [1, 2, 0]].ravel())
-    graph = coo_matrix((np.ones(ids.size), edges), shape=(len(vertices), len(vertices)))
-    _, labels = connected_components(graph, directed=False)
-    groups = labels[faces[:, 0]]
-    parts = np.split(faces[groups.argsort()], np.cumsum(np.bincount(groups))[:-1])
-    return np.concatenate([thicken_sheet(vertices, part, thickness) for part in parts])
-
-
-def write_stl(path, triangles):
-    records = np.zeros(len(triangles), dtype=[
-        ("normal", "<f4", 3), ("vertices", "<f4", (3, 3)), ("attribute", "<u2")
-    ])
-    records["vertices"] = triangles
-    a, b, c = records["vertices"].transpose(1, 0, 2)
-    normals = np.cross(b - a, c - a)
-    lengths = np.linalg.norm(normals, axis=1)
-    valid = lengths > 0
-    records["normal"][valid] = normals[valid] / lengths[valid, None]
-    records = records[valid]
-    if not len(records):
-        raise ValueError("No non-degenerate triangles.")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    box = mesh.computeBoundingBox()
+    factor = length / box.size().y
+    mesh.transform(mr.AffineXf3f(mr.Matrix3f.scale(factor), mr.Vector3f(0, 0, -box.min.z * factor)))
     with path.open("xb") as out:
-        out.write(struct.pack("<80sI", b"Nuclear Option", len(records)))
-        out.write(records.tobytes())
-    print(f"{path}: {len(records):,} triangles")
-
-
-def choose_model(models, query):
-    query = query.casefold()
-    exact, partial = [], []
-    for _, key, name, prefab in models:
-        if query in (key.casefold(), name.casefold()):
-            exact.append((key, name, prefab))
-        elif query in name.casefold():
-            partial.append((key, name, prefab))
-    matches = exact or partial
-    if len(matches) != 1:
-        raise ValueError("Use a unique model name or key from 'list'.")
-    return matches[0]
+        mr.saveMesh(mesh, "*.stl", out)
+    size = mesh.computeBoundingBox().size()
+    print(f"{path.name}: {size.x:.2f} x {size.y:.2f} x {size.z:.2f} mm", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["list", "export"])
-    parser.add_argument("name", nargs="?", help="Model key, display name or unique name fragment")
-    parser.add_argument("--game", type=Path, help="Nuclear Option install folder")
+    parser.add_argument("folder", nargs="?", type=Path, help="Game folder (default: find Steam)")
+    parser.add_argument("--list", action="store_true", help="List models instead of exporting")
+    parser.add_argument("--model", help="Export just one name or key")
+    parser.add_argument("--raw", action="store_true", help="Keep the original open surfaces")
     parser.add_argument("--output", type=Path, default=Path("output"), help="STL folder")
-    parser.add_argument("--thickness", type=float, default=0.8,
-                        help="Flat sheet thickness in mm (default 0.8, 0 for raw geometry)")
+    parser.add_argument("--thickness", type=float, default=1.0, help="Skin thickness in mm")
     size = parser.add_mutually_exclusive_group()
-    size.add_argument("--scale", default="1:72", help="Scale, e.g. 1:144 (default 1:72)")
-    size.add_argument("--length", type=float, help="Overall fore-aft length in mm")
+    size.add_argument("--scale", type=lambda s: float(s.removeprefix("1:")), help="Scale, e.g. 1:72")
+    size.add_argument("--length", type=float, default=150, help="Fore-aft length in mm (default 150)")
     args = parser.parse_args()
-    if args.action == "export" and not args.name:
-        parser.error("Choose a model with 'list', then pass its name after 'export'.")
-    if not np.isfinite(args.thickness) or args.thickness < 0:
-        parser.error("Thickness must be zero or positive.")
+    for value in (args.length, args.scale, args.thickness):
+        if value is not None and (not np.isfinite(value) or value <= 0):
+            parser.error("Scale, length and thickness must be positive.")
 
-    data = game_data(args.game)
-    models = roster(encyclopedia(data))
-    if args.action == "list":
+    data = game_data(args.folder)
+    models = list(roster(encyclopedia(data)))
+    if args.list:
         for category, key, name, _ in models:
             print(f"{category:9} {key:30} {name}")
         return
+    if args.model:
+        query = args.model.casefold()
+        exact = [m for m in models if query in (m[1].casefold(), m[2].casefold())]
+        models = exact or [m for m in models if query in m[2].casefold()]
+        if len(models) != 1:
+            parser.error("Choose a unique name or key from --list.")
 
-    key, name, prefab = choose_model(models, args.name)
-    filename = re.sub(r"[^a-zA-Z0-9_.-]", "_", key) + ".stl"
-    path = args.output.resolve() / filename
-    if path.is_relative_to(data.parent):
+    output = args.output.resolve()
+    if output.is_relative_to(data.parent):
         parser.error("Choose an output folder outside the game installation.")
-    if path.exists():
-        parser.error(f"{path} already exists. Choose another --output folder.")
-
-    triangles = assemble(prefab)
-    size_model(triangles, args.length, args.scale)
-    triangles = thicken_sheets(triangles, args.thickness)
-    triangles[:, :, 2] -= triangles[:, :, 2].min()
-    width, length, height = np.ptp(triangles, axis=(0, 1))
-    print(f"{name}: {width:.2f} wide x {length:.2f} long x {height:.2f} high (mm)")
-    write_stl(path, triangles)
+    output.mkdir(parents=True, exist_ok=True)
+    print(f"Output: {output}", flush=True)
+    for _, key, name, prefab in models:
+        path = output / (re.sub(r'[<>:"/\\|?*]', "_", name) + ".stl")
+        if path.exists():
+            print(f"Skipping existing {path.name}")
+            continue
+        export_model(prefab, path, args)
 
 
 if __name__ == "__main__":
