@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import UnityPy
 from meshlib import mrmeshpy as mr, mrmeshnumpy as mesh_numpy
+from scipy.interpolate import PchipInterpolator
 from scipy.spatial.transform import Rotation
 from UnityPy.helpers.MeshHelper import MeshHandler
 from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
@@ -86,7 +87,7 @@ def active_nodes(root):
                 script = ref.deref().parse_monobehaviour_head().m_Script
                 if script.path_id:
                     name = script.deref().peek_name()
-                    if name in ("LandingGear", "WeaponManager"):
+                    if name in ("LandingGear", "WeaponManager", "RotorShaft", "SwingWingController"):
                         components[name] = ref
             else:
                 components[kind] = ref
@@ -96,9 +97,18 @@ def active_nodes(root):
         pending.extend(child.read().m_GameObject for child in t.m_Children if child.path_id)
 
 
+def local_transform(t, rotation=None):
+    p, q, s = t.m_LocalPosition, t.m_LocalRotation, t.m_LocalScale
+    rotation = rotation or Rotation.from_quat([q.x, q.y, q.z, q.w])
+    matrix = np.eye(4)
+    matrix[:3, :3] = rotation.as_matrix() * [s.x, s.y, s.z]
+    matrix[:3, 3] = [p.x, p.y, p.z]
+    return matrix
+
+
 def flight_pose(nodes):
     """Collect references first: a gear leg can control doors on another branch."""
-    hidden, gear, doors = set(), set(), {}
+    hidden, gear, pose = set(), set(), {}
     for _, _, components in nodes:
         if "LODGroup" in components:
             levels = components["LODGroup"].read().m_LODs
@@ -111,10 +121,31 @@ def flight_pose(nodes):
             gear.add(leg.gearHinge.path_id)
             for door in leg.gearDoors:
                 a = door.closedAngle
-                doors[door.transform.path_id] = Rotation.from_euler(
-                    "zxy", [a.z, a.x, a.y], degrees=True
-                )
-    return hidden, gear, doors
+                closed = Rotation.from_euler("zxy", [a.z, a.x, a.y], degrees=True)
+                pose[door.transform.path_id] = local_transform(door.transform.read(), closed)
+        if "RotorShaft" in components:
+            shaft = components["RotorShaft"].read()
+            for blade in shaft.rotorHinges:
+                pose[blade.hinge.path_id] = local_transform(blade.hinge.read(), Rotation.identity())
+            if shaft.rotorHinges:
+                hub = shaft.hubRotator
+                phase = 30 if shaft.turnDirection else -30
+                pose[hub.path_id] = local_transform(hub.read())
+                pose[hub.path_id][:3, :3] @= Rotation.from_euler("y", phase, degrees=True).as_matrix()
+        if "SwingWingController" in components:
+            controller = components["SwingWingController"].read()
+            if not controller.displayAngleMax:
+                continue
+            for wing in controller.rotators:
+                part = wing.part.read().m_GameObject.read().m_Component[0].component
+                anchor = wing.anchor.read()
+                pivot = local_transform(anchor.m_Father.read()) @ local_transform(anchor)
+                sweep = np.eye(4)
+                sweep[:3, :3] = Rotation.from_euler("z", wing.maxAngle, degrees=True).as_matrix()
+                pose[part.path_id] = pivot @ sweep @ np.linalg.inv(pivot) @ local_transform(part.read())
+                for pylon in wing.counterRotators:
+                    pose[pylon.path_id] = local_transform(pylon.read()) @ sweep.T
+    return hidden, gear, pose
 
 
 def pylon_loadout(nodes, defaults):
@@ -134,16 +165,12 @@ def pylon_loadout(nodes, defaults):
 
 
 def exterior_parts(nodes, stores, pylons, parent=None):
-    hidden, gear, doors = flight_pose(nodes)
+    hidden, gear, pose = flight_pose(nodes)
     matrices = {0: np.eye(4) if parent is None else parent}
     for key, t, components in nodes:
         if key in gear or t.m_Father.path_id not in matrices:
             continue
-        p, q, s = t.m_LocalPosition, t.m_LocalRotation, t.m_LocalScale
-        rotation = doors.get(key) or Rotation.from_quat([q.x, q.y, q.z, q.w])
-        local = np.eye(4)
-        local[:3, :3] = rotation.as_matrix() * [s.x, s.y, s.z]
-        local[:3, 3] = [p.x, p.y, p.z]
+        local = pose[key] if key in pose else local_transform(t)
         world = matrices[t.m_Father.path_id] @ local
         matrices[key] = world
         if key in stores:
@@ -238,11 +265,38 @@ def combine(a, b, operation=mr.BooleanOperation.Union):
     return result.mesh
 
 
+def curved_arm():
+    """Join elliptical sections along the arm, from the foot to the peg seat."""
+    profile = PchipInterpolator(
+        [2, 10, 18, 28, 41, 50, 54],
+        [(-24, 13, 7), (-29, 10, 6), (-31, 8, 5), (-26, 9, 4.5),
+         (-5, 10, 4), (9, 7, 4), (11, 4, 3.8)],
+    )
+    vertices, faces = [], []
+    count = 32
+    for z in np.linspace(2, 54, 65):
+        y, depth, width = profile(z)
+        start = len(vertices)
+        for i, angle in enumerate(np.linspace(0, 2 * np.pi, count, endpoint=False)):
+            vertices.append((width * np.cos(angle), y + depth * np.sin(angle), z))
+            if start:
+                a, b = start + i, start + (i + 1) % count
+                faces.extend([(a - count, b - count, b), (a - count, b, a)])
+    for i in range(1, count - 1):
+        faces.extend([(0, i + 1, i), (start, start + i, start + i + 1)])
+    return mesh_numpy.meshFromFacesVerts(np.array(faces, np.int32), np.array(vertices, np.float32))
+
+
 def stand():
-    foot = cylinder(32, 3, 0, 0, 0)
-    stem = cylinder(4.25, 40, 0, 0, 2)
-    peg = cylinder(2, 6.5, 0, 0, 41)
-    return combine(combine(foot, stem), peg)
+    corners = mr.Mesh()
+    for x, y in ((-25, 33), (25, 33), (-16, -36), (16, -36)):
+        corners.addMesh(cylinder(7, 3, x, y, 0))
+        corners.addMesh(cylinder(6, 2, x, y, 2))
+    base = mr.makeConvexHull(corners)
+    seat = combine(cylinder(4.5, 5, 0, 0, -5), cylinder(2, 9.5, 0, 0, -4))
+    pitch = mr.Matrix3f.rotation(mr.Vector3f(1, 0, 0), np.radians(15))
+    seat.transform(mr.AffineXf3f(pitch, mr.Vector3f(0, 10, 56)))
+    return combine(combine(base, curved_arm()), seat)
 
 
 def display_model(mesh):
@@ -265,24 +319,28 @@ def one_solid(mesh):
             and not mr.findSelfCollidingTriangles(mesh))
 
 
-def print_halves(mesh):
+def print_halves(mesh, fore_aft):
+    normal = mr.Vector3f(0, 1, 0) if fore_aft else mr.Vector3f(1, 0, 0)
+    labels = ("tail", "nose") if fore_aft else ("left", "right")
+    center = mesh.computeBoundingBox().center()
     # Move the seam slightly if the center plane clips off a loose detail.
     for shift in (0, 0.4, -0.4, 0.9, -0.9, 1.5, -1.5):
-        right, left = mr.ObjectMeshData(), mr.ObjectMeshData()
-        right.mesh = mr.Mesh(mesh)
+        negative, positive = mr.ObjectMeshData(), mr.ObjectMeshData()
+        positive.mesh = mr.Mesh(mesh)
         cut = mr.DivideMeshWithPlaneParams()
-        cut.otherPart = left
-        x = mesh.computeBoundingBox().center().x + shift
-        mr.divideMeshWithPlane(right, mr.Plane3f(mr.Vector3f(1, 0, 0), x), cut)
-        if one_solid(left.mesh) and one_solid(right.mesh):
+        cut.otherPart = negative
+        offset = (center.y if fore_aft else center.x) + shift
+        mr.divideMeshWithPlane(positive, mr.Plane3f(normal, offset), cut)
+        if one_solid(negative.mesh) and one_solid(positive.mesh):
             break
     else:
         raise ValueError("No clean center cut.")
 
-    for label, half, side in (("left", left.mesh, -1), ("right", right.mesh, 1)):
-        rotation = mr.Matrix3f(mr.Vector3f(0, 0, -side), mr.Vector3f(0, 1, 0),
-                               mr.Vector3f(side, 0, 0))
-        half.transform(mr.AffineXf3f(rotation, mr.Vector3f(0, 0, -side * x)))
+    for label, half, side in zip(labels, (negative.mesh, positive.mesh), (-1, 1)):
+        down = mr.Vector3f(0, 0, -side)
+        rotation = (mr.Matrix3f(mr.Vector3f(1, 0, 0), down, normal * side) if fore_aft
+                    else mr.Matrix3f(down, mr.Vector3f(0, 1, 0), normal * side))
+        half.transform(mr.AffineXf3f(rotation, mr.Vector3f(0, 0, -side * offset)))
         yield label, half
 
 
@@ -292,7 +350,7 @@ def save_stl(path, mesh):
             mr.saveMesh(mesh, "*.stl", out)
 
 
-def export_model(parts, folder, args):
+def export_model(parts, folder, args, fore_aft):
     if folder.exists() and any(folder.glob("*.stl")):
         print(f"Skipping existing {folder.name}. Use a new --output to regenerate.")
         return
@@ -326,7 +384,7 @@ def export_model(parts, folder, args):
         if not one_solid(body):
             raise ValueError(f"{folder.name}: {variant} is not one closed solid.")
         kit[variant] = body
-        for label, half in print_halves(body):
+        for label, half in print_halves(body, fore_aft):
             kit[f"{variant}-{label}"] = half
     for name, part in kit.items():
         save_stl(folder / f"{name}.stl", part)
@@ -370,12 +428,12 @@ def main():
     print(f"Output: {output}", flush=True)
     if not args.raw:
         save_stl(output / "stand.stl", stand())
-    for category, _, name, unit in models:
+    for category, key, name, unit in models:
         for variant, parts in variants(category, unit):
             folder = re.sub(r'[<>:"/\\|?*]', "_", name)
             if variant == "loaded":
                 folder += " (default loadout)"
-            export_model(parts, output / folder, args)
+            export_model(parts, output / folder, args, fore_aft=key == "Fighter1")
 
 
 if __name__ == "__main__":
