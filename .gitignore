@@ -1,0 +1,16 @@
+*.stl
+*.3mf
+*.gcode
+*.obj
+*.ply
+*.glb
+*.fbx
+*.blend*
+*.png
+*.jpg
+*.dll
+*.assets*
+*.bundle
+output/
+.venv/
+__pycache__/

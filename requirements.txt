@@ -1,0 +1,4 @@
+UnityPy==1.25.4              # Read Unity assets and mesh buffers
+TypeTreeGeneratorAPI==0.0.10  # Read field layouts from the game's managed assemblies
+numpy==2.5.5                 # Transform vertices and write binary STL records
+scipy==1.18.1                # Convert Unity rotations and find connected sheets
