@@ -2,6 +2,8 @@
 
 Turn the aircraft, helicopters, missiles, bombs and pods in your own Steam copy of Nuclear Option into STLs. The game can stay closed.
 
+No game content is included. Exported models are for personal use only. Do not share them. The MeshLib package installed by pip is licensed for noncommercial, evaluation and educational use.
+
 ## Export everything
 
 With 64-bit Python 3.13 on Windows, open a terminal in this folder and run:
@@ -34,7 +36,9 @@ The Alkyon has swept and unswept wings, the Ibis has folded and unfolded rotors,
 
 ## Snap the halves together
 
-Test the fit before printing a model. Print two copies of `fit-test.stl` and one `clip.stl` as oriented, without supports. Try PETG for the flexible clip. Press it halfway into one test block, then press the other block on. The clip is designed to flex and catch without glue. If the first layer spreads into the slot, use your slicer's elephant foot compensation before adjusting the fit. If necessary, scale only the clip's width (Y) a few percent down for a looser fit or up for a tighter one.
+The parts have been sliced in OrcaSlicer but not physically printed. Test the fit before printing a model. Print two copies of `fit-test.stl` and one `clip.stl` as oriented, without supports. Try PETG for the flexible clip. Press it halfway into one test block, then press the other block on. The clip is designed to flex and catch without glue.
+
+If the first layer spreads into the slot, use your slicer's elephant foot compensation before adjusting the fit. If necessary, scale only the clip's width (Y) a few percent down for a looser fit or up for a tighter one.
 
 For a model, print **two copies of `clip.stl`** and the two matching halves. Import the halves as separate objects, cut faces down. Start with a 0.4 mm nozzle and 0.2 mm layers. Use supports for overhangs, but keep the clip pockets clear. In OrcaSlicer, turn on **Don't support bridges** and check the first layers in the preview.
 
@@ -57,5 +61,3 @@ Tested with Nuclear Option 0.35.4. The script uses the highest-detail exterior, 
 The script builds a skin around the triangles, keeps the largest connected outer surface and restores the requested length. `--thickness 1` sets a nominal 1 mm skin in print space. This rounds edges and can close narrow gaps. Very large models use a coarser grid. Detached details can disappear.
 
 `--raw` exports only the original open surfaces for editing into separate `(raw)` folders, without splitting or adding a stand. Even a slicer's hole repair can leave gaps through the raw wings.
-
-No game content is included. Keep exported models for personal use. MeshLib's pip distribution is licensed for noncommercial, evaluation and educational use.
