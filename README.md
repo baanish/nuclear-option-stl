@@ -30,7 +30,9 @@ Choose the clean aircraft or its **(default loadout)** folder. The latter uses t
 - **On a stand:** print `display-left.stl`, `display-right.stl` and the shared `stand.stl` in `output`. The stand's 4 mm peg fits a 4.5 mm socket under the model, with 0.5 mm of spare depth.
 - **One piece:** use `plain.stl` or `display.stl` instead of the halves.
 
-Import the halves as separate objects and keep them flat on their cut faces. Start with a 0.4 mm nozzle, 0.2 mm layers and supports. Check the layer preview, especially rotors, missiles and trailing edges. Remove supports, dry-fit the two matching halves and glue the flat faces together. Keep glue out of the socket. Dry-fit the peg without forcing it. The stand and socket stay the same size at every scale.
+Import the halves as separate objects and keep them flat on their cut faces. Start with a 0.4 mm nozzle, 0.2 mm layers and supports. In OrcaSlicer 2.3, use **Tree (auto)** supports for both versions of the 30mm Rotary Cannon (1200 rounds) and the plain Q-4D Hammerhead. Normal supports can stall during slicing on those plates.
+
+Check the layer preview, especially rotors, missiles and trailing edges. Remove supports, dry-fit the two matching halves and glue the flat faces together. Keep glue out of the socket. Dry-fit the peg without forcing it. The stand and socket stay the same size at every scale.
 
 ## What it reads and writes
 
