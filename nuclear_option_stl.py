@@ -87,7 +87,8 @@ def active_nodes(root):
                 script = ref.deref().parse_monobehaviour_head().m_Script
                 if script.path_id:
                     name = script.deref().peek_name()
-                    if name in ("LandingGear", "WeaponManager", "RotorShaft", "SwingWingController"):
+                    if name in ("LandingGear", "WeaponManager", "RotorShaft",
+                                "SwingWingController", "SwivelDuctSystem"):
                         components[name] = ref
             else:
                 components[kind] = ref
@@ -106,7 +107,28 @@ def local_transform(t, rotation=None):
     return matrix
 
 
-def flight_pose(nodes):
+def euler(a):
+    return Rotation.from_euler("zxy", [a.z, a.x, a.y], degrees=True)
+
+
+def hover_pose(duct):
+    pose = {}
+    for door in duct.thrustDoors:
+        pose[door.transform.path_id] = local_transform(door.transform.read(), euler(door.maxAngle))
+    for panel in duct.movingPanels:
+        matrix = local_transform(panel.transform.read(), euler(panel.maxRotation))
+        p = panel.maxPosition
+        matrix[:3, 3] = [p.x, p.y, p.z]
+        pose[panel.transform.path_id] = matrix
+    for bearing in duct.bearings:
+        amount = bearing.adjustmentCurve.m_Curve[-1].value if bearing.useCurve else 1
+        low, high = bearing.minAngles.z, bearing.maxAngles.z
+        swivel = Rotation.from_euler("z", low + amount * (high - low), degrees=True)
+        pose[bearing.transform.path_id] = local_transform(bearing.transform.read(), swivel)
+    return pose
+
+
+def flight_pose(nodes, position):
     """Collect references first: a gear leg can control doors on another branch."""
     hidden, gear, pose = set(), set(), {}
     for _, _, components in nodes:
@@ -120,10 +142,10 @@ def flight_pose(nodes):
             leg = components["LandingGear"].read()
             gear.add(leg.gearHinge.path_id)
             for door in leg.gearDoors:
-                a = door.closedAngle
-                closed = Rotation.from_euler("zxy", [a.z, a.x, a.y], degrees=True)
-                pose[door.transform.path_id] = local_transform(door.transform.read(), closed)
-        if "RotorShaft" in components:
+                pose[door.transform.path_id] = local_transform(door.transform.read(), euler(door.closedAngle))
+        if position == "VTOL" and "SwivelDuctSystem" in components:
+            pose.update(hover_pose(components["SwivelDuctSystem"].read()))
+        if position == "unfolded" and "RotorShaft" in components:
             shaft = components["RotorShaft"].read()
             for blade in shaft.rotorHinges:
                 pose[blade.hinge.path_id] = local_transform(blade.hinge.read(), Rotation.identity())
@@ -132,7 +154,7 @@ def flight_pose(nodes):
                 phase = 30 if shaft.turnDirection else -30
                 pose[hub.path_id] = local_transform(hub.read())
                 pose[hub.path_id][:3, :3] @= Rotation.from_euler("y", phase, degrees=True).as_matrix()
-        if "SwingWingController" in components:
+        if position == "swept" and "SwingWingController" in components:
             controller = components["SwingWingController"].read()
             if not controller.displayAngleMax:
                 continue
@@ -164,8 +186,8 @@ def pylon_loadout(nodes, defaults):
     return stores, pylons
 
 
-def exterior_parts(nodes, stores, pylons, parent=None):
-    hidden, gear, pose = flight_pose(nodes)
+def exterior_parts(nodes, stores, pylons, position="", parent=None):
+    hidden, gear, pose = flight_pose(nodes, position)
     matrices = {0: np.eye(4) if parent is None else parent}
     for key, t, components in nodes:
         if key in gear or t.m_Father.path_id not in matrices:
@@ -223,9 +245,16 @@ def variants(category, unit):
     if category == "aircraft":
         defaults = unit.aircraftParameters.read().DefaultPlayerLoadout._mounts
         stores, pylons = pylon_loadout(nodes, defaults)
-    yield "clean", exterior_parts(nodes, {}, pylons)
-    if stores:
-        yield "loaded", exterior_parts(nodes, stores, pylons)
+    positions = {
+        "UtilityHelo1": ("folded", "unfolded"),
+        "FastBomber1": ("swept", "unswept"),
+        "SmallFighter1": ("forward flight", "VTOL"),
+    }
+    for position in positions.get(unit.jsonKey, ("",)):
+        suffix = f" ({position})" if position else ""
+        yield suffix, exterior_parts(nodes, {}, pylons, position)
+        if stores:
+            yield suffix + " (default loadout)", exterior_parts(nodes, stores, pylons, position)
 
 
 def outer_shell(shells):
@@ -319,6 +348,80 @@ def one_solid(mesh):
             and not mr.findSelfCollidingTriangles(mesh))
 
 
+def box(low, high):
+    return mr.makeBoxMesh(mr.Box3f(mr.Vector3f(*low), mr.Vector3f(*high)))
+
+
+def spring_clip():
+    """A slit lets both arms flex inward as their tapered ridges pass the socket lips."""
+    clip = box((-4.8, -1.2, 0), (4.8, 1.2, 3.2))
+    for z in (0.8, 2.4):
+        ridge = box((2.1, -1.15, z - 0.78), (4.6, 1.15, z + 0.78))
+        ridge.addMesh(box((2.2, -1.7, z - 0.1), (4.5, 1.7, z + 0.1)))
+        clip = combine(clip, mr.makeConvexHull(ridge))
+    slot = box((-3.5, -0.4, -1), (6, 0.4, 4))
+    return combine(clip, slot, mr.BooleanOperation.DifferenceAB)
+
+
+def clip_sites(mesh, fore_aft, offset):
+    """Find two separated pockets with solid material around the entire recess."""
+    bounds = mesh.computeBoundingBox()
+    span = bounds.size().x if fore_aft else bounds.size().y
+    center = bounds.center().x if fore_aft else bounds.center().y
+    envelopes = []
+    for length, depth, width in ((5.05, 1.85, 1.4), (4.9, 1.35, 1.9)):
+        size = np.array([length, depth, width] if fore_aft else [depth, length, width])
+        envelopes.append(box(-size, size))
+    sites = []
+    for target in (center - span / 5, center + span / 5):
+        for u in sorted(np.arange(center - span / 2 + 6, center + span / 2 - 5, 2),
+                        key=lambda u: abs(u - target)):
+            if sites and abs(sites[0][0] - u) < 12:
+                continue
+            candidates = []
+            for z in np.arange(bounds.min.z + 2.5, bounds.max.z - 2, 0.25):
+                point = mr.Vector3f(u, offset, z) if fore_aft else mr.Vector3f(offset, u, z)
+                depth = -mesh.signedDistance(point)
+                if depth >= 2.5:
+                    candidates.append((depth, z, point))
+            for _, z, point in sorted(candidates, reverse=True):
+                location = mr.AffineXf3f.translation(point)
+                if all(mr.findDistance(mesh, part, location, 1).distSq >= 0.6 ** 2 for part in envelopes):
+                    sites.append((u, z))
+                    break
+            else:
+                continue
+            break
+    return sites
+
+
+def cut_sockets(half, sites, fore_aft, side):
+    for u, z in sites:
+        x, y = (u, -side * z) if fore_aft else (-side * z, u)
+        a, b = (5.05, 1.4) if fore_aft else (1.4, 5.05)
+        c, d = (4.9, 1.9) if fore_aft else (1.9, 4.9)
+        mouth = box((x - a, y - b, -1), (x + a, y + b, 1.85))
+        recess = box((x - c, y - d, 0.45), (x + c, y + d, 1.35))
+        half = combine(half, combine(mouth, recess), mr.BooleanOperation.DifferenceAB)
+    if not one_solid(half):
+        raise ValueError("Invalid clip pocket.")
+    return half
+
+
+def reinforce_shell(mesh, body):
+    """Three open-backed gun pods need material inside the shell to hold the clips."""
+    bounds = body.computeBoundingBox()
+    x = bounds.center().x
+    for fraction in (0.38, 0.56):
+        y = bounds.min.y + fraction * bounds.size().y
+        ray = mr.Line3f(mr.Vector3f(x, y, -1), mr.Vector3f(0, 0, 1))
+        hit = mr.rayMeshIntersect(body, ray)
+        if hit:
+            z = hit.distanceAlongLine - 0.45
+            mesh = combine(mesh, box((x - 2.8, y - 7, z), (x + 2.8, y + 7, z + 5.5)))
+    return mesh
+
+
 def print_halves(mesh, fore_aft):
     normal = mr.Vector3f(0, 1, 0) if fore_aft else mr.Vector3f(1, 0, 0)
     labels = ("tail", "nose") if fore_aft else ("left", "right")
@@ -336,12 +439,16 @@ def print_halves(mesh, fore_aft):
     else:
         raise ValueError("No clean center cut.")
 
+    sites = clip_sites(mesh, fore_aft, offset)
+    if len(sites) != 2:
+        print("Too small for two clips at this size. Use the one-piece STL.")
+        return
     for label, half, side in zip(labels, (negative.mesh, positive.mesh), (-1, 1)):
         down = mr.Vector3f(0, 0, -side)
         rotation = (mr.Matrix3f(mr.Vector3f(1, 0, 0), down, normal * side) if fore_aft
                     else mr.Matrix3f(down, mr.Vector3f(0, 1, 0), normal * side))
         half.transform(mr.AffineXf3f(rotation, mr.Vector3f(0, 0, -side * offset)))
-        yield label, half
+        yield label, cut_sockets(half, sites, fore_aft, side)
 
 
 def save_stl(path, mesh):
@@ -350,7 +457,7 @@ def save_stl(path, mesh):
             mr.saveMesh(mesh, "*.stl", out)
 
 
-def export_model(parts, folder, args, fore_aft):
+def export_model(parts, folder, args, key):
     if folder.exists() and any(folder.glob("*.stl")):
         print(f"Skipping existing {folder.name}. Use a new --output to regenerate.")
         return
@@ -384,7 +491,9 @@ def export_model(parts, folder, args, fore_aft):
         if not one_solid(body):
             raise ValueError(f"{folder.name}: {variant} is not one closed solid.")
         kit[variant] = body
-        for label, half in print_halves(body, fore_aft):
+        if key in ("gunpod_25mm_trainer", "gun_30mm_rotary_pod", "gun_57mm_pod"):
+            body = reinforce_shell(body, mesh)
+        for label, half in print_halves(body, fore_aft=key == "Fighter1"):
             kit[f"{variant}-{label}"] = half
     for name, part in kit.items():
         save_stl(folder / f"{name}.stl", part)
@@ -428,12 +537,13 @@ def main():
     print(f"Output: {output}", flush=True)
     if not args.raw:
         save_stl(output / "stand.stl", stand())
+        save_stl(output / "clip.stl", spring_clip())
+        sample = box((-7, -4, 0), (7, 4, 3.2))
+        save_stl(output / "fit-test.stl", cut_sockets(sample, [(0, 0)], True, 1))
     for category, key, name, unit in models:
-        for variant, parts in variants(category, unit):
-            folder = re.sub(r'[<>:"/\\|?*]', "_", name)
-            if variant == "loaded":
-                folder += " (default loadout)"
-            export_model(parts, output / folder, args, fore_aft=key == "Fighter1")
+        for suffix, parts in variants(category, unit):
+            folder = re.sub(r'[<>:"/\\|?*]', "_", name) + suffix
+            export_model(parts, output / folder, args, key)
 
 
 if __name__ == "__main__":

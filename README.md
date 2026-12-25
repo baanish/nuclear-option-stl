@@ -11,7 +11,7 @@ python -m pip install -r requirements.txt
 python nuclear_option_stl.py "C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option"
 ```
 
-Use your game folder, or omit it to find Steam automatically. Look in `output` for one folder per model, each scaled to 150 mm nose to tail. Allow about 2 GB for the full set. Folders that already contain STLs are skipped. For a fresh set, add `--output "my-prints"`.
+Use your game folder, or omit it to find Steam automatically. Look in `output` for one folder per model and pose, each scaled to 150 mm nose to tail. Allow about 2 GB for the full set. Folders that already contain STLs are skipped. For a fresh set, add `--output "my-prints"`.
 
 For one model at a different size:
 
@@ -26,13 +26,19 @@ Use `--length 180` instead of `--scale` for a 180 mm model.
 
 Choose the clean aircraft or its **(default loadout)** folder. The latter uses the game's default pylon stations, including wingtip rails. Aircraft with no external pylon stores in their default loadout only get a clean folder.
 
+The Alkyon has swept and unswept wings, the Ibis has folded and unfolded rotors, and the Vortex has forward-flight and VTOL poses. Each pose comes clean and loaded.
+
 - **Plain:** print `plain-left.stl` and `plain-right.stl`. The Revoker uses `plain-nose.stl` and `plain-tail.stl` instead.
 - **On a stand:** print the two `display-` halves and the shared `stand.stl` in `output`. For the Revoker, use `display-nose.stl` and `display-tail.stl`. Point the nose toward the wide end of the base for a 15° climb. The stand's 4 mm peg fits a 4.5 mm socket under the model, with 0.5 mm of spare depth.
 - **One piece:** use `plain.stl` or `display.stl` instead of the halves.
 
-Import the halves as separate objects and keep them flat on their cut faces. Start with a 0.4 mm nozzle, 0.2 mm layers and supports. In OrcaSlicer 2.3, use **Tree (auto)** supports for both versions of the 30mm Rotary Cannon (1200 rounds) and the plain Q-4D Hammerhead. Normal supports can stall during slicing on those plates.
+## Snap the halves together
 
-Check the layer preview, especially rotors, missiles and trailing edges. Remove supports, dry-fit the two matching halves and glue the flat faces together. Keep glue out of the socket. Dry-fit the peg without forcing it. The stand and socket stay the same size at every scale.
+Test the fit before printing a model. Print two copies of `fit-test.stl` and one `clip.stl` as oriented, without supports. Try PETG for the flexible clip. Press it halfway into one test block, then press the other block on. The clip is designed to flex and catch without glue. Fit depends on your printer and material.
+
+For a model, print **two copies of `clip.stl`** and the two matching halves. Import the halves as separate objects, cut faces down. Start with a 0.4 mm nozzle and 0.2 mm layers. Use supports for overhangs, but keep the clip pockets clear. In OrcaSlicer, turn on **Don't support bridges** and check the first layers in the preview. Use **Tree (auto)** supports for both versions of the 30mm Rotary Cannon (1200 rounds) and the plain Q-4D Hammerhead.
+
+Remove supports, seat a clip halfway into each pocket on one half, then align the other half and press near the clips. Don't force thin wings or rotors. The clips and stand stay the same size at every export scale. Use `--length` or `--scale` instead of resizing just the model in your slicer. If a model is too small for two clips, use its one-piece STL.
 
 ## What it reads and writes
 
@@ -40,7 +46,7 @@ The script reads Steam's install path and library list for automatic detection, 
 
 ## Limits
 
-Tested with Nuclear Option 0.35.4. The script uses the highest-detail exterior, omits landing gear and closes the gear doors. It unfolds the Ibis rotors and sweeps the Alkyon wings back while keeping the pods facing forward. Other parts keep their saved pose. It doesn't run animations, open internal bays or read player presets.
+Tested with Nuclear Option 0.35.4. The script uses the highest-detail exterior, omits landing gear and closes the gear doors. It doesn't run animations, open internal bays or read player presets. The split versions of three hollow gun pods have extra material inside to hold the clips.
 
 The script builds a skin around the triangles, keeps the largest connected outer surface and restores the requested length. `--thickness 1` sets a nominal 1 mm skin in print space. This rounds edges and can close narrow gaps. Very large models use a coarser grid. Detached details can disappear.
 
