@@ -11,7 +11,7 @@ python -m pip install -r requirements.txt
 python nuclear_option_stl.py "C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option"
 ```
 
-Use your game folder, or omit it to find Steam automatically. Look in `output` for the models, each scaled to 150 mm nose to tail. Existing files are skipped. For a fresh set, add `--output "my-prints"`.
+Use your game folder, or omit it to find Steam automatically. Look in `output` for one folder per model, each scaled to 150 mm nose to tail. Allow about 2 GB for the full set. Folders that already contain STLs are skipped. For a fresh set, add `--output "my-prints"`.
 
 For one model at a different size:
 
@@ -22,16 +22,26 @@ python nuclear_option_stl.py --model Revoker --scale 1:72 --output "my-prints"
 
 Use `--length 180` instead of `--scale` for a 180 mm model.
 
+## Which files to print
+
+Choose the clean aircraft or its **(default loadout)** folder. The latter uses the game's default pylon stations, including wingtip rails. Aircraft with no external pylon stores in their default loadout only get a clean folder.
+
+- **Plain:** print `plain-left.stl` and `plain-right.stl`.
+- **On a stand:** print `display-left.stl`, `display-right.stl` and the shared `stand.stl` in `output`. The stand's 4 mm peg fits a 4.5 mm socket under the model, with 0.5 mm of spare depth.
+- **One piece:** use `plain.stl` or `display.stl` instead of the halves.
+
+Import the halves as separate objects and keep them flat on their cut faces. Start with a 0.4 mm nozzle, 0.2 mm layers and supports. Check the layer preview, especially rotors, missiles and trailing edges. Remove supports, dry-fit the two matching halves and glue the flat faces together. Keep glue out of the socket. Dry-fit the peg without forcing it. The stand and socket stay the same size at every scale.
+
 ## What it reads and writes
 
-The script reads Steam's install path and library list, then Unity assets and managed DLL metadata under `NuclearOption_Data`. It writes only a new STL in the output folder, outside the game. It doesn't start the game, contact a server or need administrator rights.
+The script reads Steam's install path and library list for automatic detection, then Unity assets and managed DLL metadata under `NuclearOption_Data`. It writes only STL files inside the output folder, outside the game. It doesn't start the game, contact a server or need administrator rights.
 
-## Before printing
+## Limits
 
-The script uses the highest-detail exterior in its saved pose, omits landing gear and closes the gear doors. Some wings and rotors are stored folded. It doesn't run animations or add a weapon loadout.
+Tested with Nuclear Option 0.35.4. The script uses the highest-detail exterior in its saved pose, omits landing gear and closes the gear doors. Some wings and rotors are stored folded. It doesn't run animations, open internal bays or read player presets.
 
 The script builds a skin around the triangles, keeps the largest connected outer surface and restores the requested length. `--thickness 1` sets a nominal 1 mm skin in print space. This rounds edges and can close narrow gaps. Very large models use a coarser grid. Detached details can disappear.
 
-Check the layers in your slicer. `--raw` exports the original open surfaces instead of rebuilding them. These are for editing: even a slicer's hole repair can leave gaps through the wings.
+`--raw` exports only the original open surfaces for editing, without splitting or adding a stand. Even a slicer's hole repair can leave gaps through the raw wings.
 
 No game content is included. Keep exported models for personal use. MeshLib's pip distribution is licensed for noncommercial, evaluation and educational use.
