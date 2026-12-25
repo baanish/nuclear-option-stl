@@ -3,6 +3,7 @@
 import argparse
 import os
 import re
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -100,7 +101,8 @@ def active_nodes(root):
 
 def local_transform(t, rotation=None):
     p, q, s = t.m_LocalPosition, t.m_LocalRotation, t.m_LocalScale
-    rotation = rotation or Rotation.from_quat([q.x, q.y, q.z, q.w])
+    if rotation is None:
+        rotation = Rotation.from_quat([q.x, q.y, q.z, q.w])
     matrix = np.eye(4)
     matrix[:3, :3] = rotation.as_matrix() * [s.x, s.y, s.z]
     matrix[:3, 3] = [p.x, p.y, p.z]
@@ -329,15 +331,19 @@ def stand():
 
 
 def display_model(mesh):
-    x = mesh.computeBoundingBox().center().x
+    bounds = mesh.computeBoundingBox()
+    x = bounds.center().x
     y = mesh.findCenterFromFaces().y
     ray = mr.Line3f(mr.Vector3f(x, y, -1), mr.Vector3f(0, 0, 1))
     hit = mr.rayMeshIntersect(mesh, ray)
-    if not hit:
-        raise ValueError("No underside at the stand position.")
+    above = bounds.max.z + 1
+    top = mr.rayMeshIntersect(mesh, mr.Line3f(mr.Vector3f(x, y, above), mr.Vector3f(0, 0, -1)))
+    if not hit or not top:
+        raise ValueError("No body at the stand position.")
     underside = hit.distanceAlongLine - 1
+    overlap = min(2, (above - top.distanceAlongLine - underside) / 2)
     z = min(underside - 7, -1)
-    boss = cylinder(4.25, underside - z + 2, x, y, z)
+    boss = cylinder(4.25, underside - z + overlap, x, y, z)
     socket = cylinder(2.25, 7, x, y, z - 1)
     return combine(combine(mesh, boss), socket, mr.BooleanOperation.DifferenceAB)
 
@@ -363,31 +369,30 @@ def spring_clip():
     return combine(clip, slot, mr.BooleanOperation.DifferenceAB)
 
 
-def clip_sites(mesh, fore_aft, offset):
+POCKET = ((1.85, 5.05, 1.4), (1.35, 4.9, 1.9))
+
+
+def clip_sites(mesh, offset):
     """Find two separated pockets with solid material around the entire recess."""
     bounds = mesh.computeBoundingBox()
-    span = bounds.size().x if fore_aft else bounds.size().y
-    center = bounds.center().x if fore_aft else bounds.center().y
-    envelopes = []
-    for length, depth, width in ((5.05, 1.85, 1.4), (4.9, 1.35, 1.9)):
-        size = np.array([length, depth, width] if fore_aft else [depth, length, width])
-        envelopes.append(box(-size, size))
+    span, center = bounds.size().y, bounds.center().y
+    envelopes = [box(-np.array(size), size) for size in POCKET]
+    positions = np.arange(center - span / 2 + 6, center + span / 2 - 5, 2)
     sites = []
     for target in (center - span / 5, center + span / 5):
-        for u in sorted(np.arange(center - span / 2 + 6, center + span / 2 - 5, 2),
-                        key=lambda u: abs(u - target)):
-            if sites and abs(sites[0][0] - u) < 12:
+        for y in sorted(positions, key=lambda y: abs(y - target)):
+            if sites and abs(sites[0][0] - y) < 12:
                 continue
             candidates = []
             for z in np.arange(bounds.min.z + 2.5, bounds.max.z - 2, 0.25):
-                point = mr.Vector3f(u, offset, z) if fore_aft else mr.Vector3f(offset, u, z)
+                point = mr.Vector3f(offset, y, z)
                 depth = -mesh.signedDistance(point)
                 if depth >= 2.5:
                     candidates.append((depth, z, point))
             for _, z, point in sorted(candidates, reverse=True):
                 location = mr.AffineXf3f.translation(point)
                 if all(mr.findDistance(mesh, part, location, 1).distSq >= 0.6 ** 2 for part in envelopes):
-                    sites.append((u, z))
+                    sites.append((y, z))
                     break
             else:
                 continue
@@ -395,70 +400,84 @@ def clip_sites(mesh, fore_aft, offset):
     return sites
 
 
-def cut_sockets(half, sites, fore_aft, side):
-    for u, z in sites:
-        x, y = (u, -side * z) if fore_aft else (-side * z, u)
-        a, b = (5.05, 1.4) if fore_aft else (1.4, 5.05)
-        c, d = (4.9, 1.9) if fore_aft else (1.9, 4.9)
-        mouth = box((x - a, y - b, -1), (x + a, y + b, 1.85))
-        recess = box((x - c, y - d, 0.45), (x + c, y + d, 1.35))
+def cut_sockets(half, sites, side):
+    for y, z in sites:
+        x = -side * z
+        (depth, length, width), (lip_depth, lip_length, lip_width) = POCKET
+        mouth = box((x - width, y - length, -1), (x + width, y + length, depth))
+        recess = box((x - lip_width, y - lip_length, 0.45), (x + lip_width, y + lip_length, lip_depth))
         half = combine(half, combine(mouth, recess), mr.BooleanOperation.DifferenceAB)
     if not one_solid(half):
         raise ValueError("Invalid clip pocket.")
     return half
 
 
-def reinforce_shell(mesh, body):
+def reinforce_shell(body, plain):
     """Three open-backed gun pods need material inside the shell to hold the clips."""
-    bounds = body.computeBoundingBox()
+    bounds = plain.computeBoundingBox()
+    if bounds.size().y < 80:
+        return body
     x = bounds.center().x
     for fraction in (0.38, 0.56):
         y = bounds.min.y + fraction * bounds.size().y
         ray = mr.Line3f(mr.Vector3f(x, y, -1), mr.Vector3f(0, 0, 1))
-        hit = mr.rayMeshIntersect(body, ray)
+        hit = mr.rayMeshIntersect(plain, ray)
         if hit:
             z = hit.distanceAlongLine - 0.45
-            mesh = combine(mesh, box((x - 2.8, y - 7, z), (x + 2.8, y + 7, z + 5.5)))
-    return mesh
+            body = combine(body, box((x - 2.8, y - 7, z), (x + 2.8, y + 7, z + 5.5)))
+    return body
 
 
-def print_halves(mesh, fore_aft):
-    normal = mr.Vector3f(0, 1, 0) if fore_aft else mr.Vector3f(1, 0, 0)
-    labels = ("tail", "nose") if fore_aft else ("left", "right")
-    center = mesh.computeBoundingBox().center()
+def print_halves(mesh, fore_aft, name):
+    labels = ("left", "right")
+    if fore_aft:
+        labels = ("tail", "nose")
+        mesh = mr.Mesh(mesh)
+        turn = mr.Matrix3f(mr.Vector3f(0, 1, 0), mr.Vector3f(-1, 0, 0), mr.Vector3f(0, 0, 1))
+        mesh.transform(mr.AffineXf3f.linear(turn))
+    normal = mr.Vector3f(1, 0, 0)
+    center = mesh.computeBoundingBox().center().x
     # Move the seam slightly if the center plane clips off a loose detail.
     for shift in (0, 0.4, -0.4, 0.9, -0.9, 1.5, -1.5):
         negative, positive = mr.ObjectMeshData(), mr.ObjectMeshData()
         positive.mesh = mr.Mesh(mesh)
         cut = mr.DivideMeshWithPlaneParams()
         cut.otherPart = negative
-        offset = (center.y if fore_aft else center.x) + shift
+        offset = center + shift
         mr.divideMeshWithPlane(positive, mr.Plane3f(normal, offset), cut)
         if one_solid(negative.mesh) and one_solid(positive.mesh):
             break
     else:
         raise ValueError("No clean center cut.")
 
-    sites = clip_sites(mesh, fore_aft, offset)
+    sites = clip_sites(mesh, offset)
     if len(sites) != 2:
-        print("Too small for two clips at this size. Use the one-piece STL.")
-        return
+        print(f"{name}: no room for two clips. Use the whole STL or glue the halves.")
+        sites = []
     for label, half, side in zip(labels, (negative.mesh, positive.mesh), (-1, 1)):
         down = mr.Vector3f(0, 0, -side)
-        rotation = (mr.Matrix3f(mr.Vector3f(1, 0, 0), down, normal * side) if fore_aft
-                    else mr.Matrix3f(down, mr.Vector3f(0, 1, 0), normal * side))
+        rotation = mr.Matrix3f(down, mr.Vector3f(0, 1, 0), normal * side)
         half.transform(mr.AffineXf3f(rotation, mr.Vector3f(0, 0, -side * offset)))
-        yield label, cut_sockets(half, sites, fore_aft, side)
+        yield label, cut_sockets(half, sites, side)
 
 
 def save_stl(path, mesh):
-    if not path.exists():
-        with path.open("xb") as out:
-            mr.saveMesh(mesh, "*.stl", out)
+    if path.exists():
+        print(f"Keeping existing {path.name}. Use a new --output to regenerate.")
+        return
+    with path.open("xb") as out:
+        mr.saveMesh(mesh, "*.stl", out)
+
+
+def save_kit(folder, kit):
+    staging = Path(tempfile.mkdtemp(dir=folder.parent, prefix=".incomplete-"))
+    for name, part in kit.items():
+        save_stl(staging / f"{name}.stl", part)
+    staging.rename(folder)
 
 
 def export_model(parts, folder, args, key):
-    if folder.exists() and any(folder.glob("*.stl")):
+    if folder.exists():
         print(f"Skipping existing {folder.name}. Use a new --output to regenerate.")
         return
     vertices = assemble(parts).reshape(-1, 3)
@@ -470,12 +489,13 @@ def export_model(parts, folder, args, key):
     if not args.raw:
         mesh = solid_surface(mesh, args.thickness)
 
-    box = mesh.computeBoundingBox()
-    factor = length / box.size().y
-    mesh.transform(mr.AffineXf3f(mr.Matrix3f.scale(factor), mr.Vector3f(0, 0, -box.min.z * factor)))
-    folder.mkdir(parents=True, exist_ok=True)
+    bounds = mesh.computeBoundingBox()
+    if not args.raw and bounds.size().y < length - 0.01:
+        print(f"{folder.name}: detached detail lost at a tip. Check the preview before printing.")
+    factor = length / bounds.size().y
+    mesh.transform(mr.AffineXf3f(mr.Matrix3f.scale(factor), mr.Vector3f(0, 0, -bounds.min.z * factor)))
     if args.raw:
-        save_stl(folder / "raw.stl", mesh)
+        save_kit(folder, {"raw": mesh})
         return
     repair = mr.SelfIntersections.Settings()
     repair.method = repair.Method.CutAndFill
@@ -493,10 +513,9 @@ def export_model(parts, folder, args, key):
         kit[variant] = body
         if key in ("gunpod_25mm_trainer", "gun_30mm_rotary_pod", "gun_57mm_pod"):
             body = reinforce_shell(body, mesh)
-        for label, half in print_halves(body, fore_aft=key == "Fighter1"):
+        for label, half in print_halves(body, key == "Fighter1", f"{folder.name} {variant}"):
             kit[f"{variant}-{label}"] = half
-    for name, part in kit.items():
-        save_stl(folder / f"{name}.stl", part)
+    save_kit(folder, kit)
     size = mesh.computeBoundingBox().size()
     print(f"{folder.name}: {size.x:.2f} x {size.y:.2f} x {size.z:.2f} mm", flush=True)
 
@@ -531,23 +550,32 @@ def main():
             parser.error("Choose a unique name or key from --list.")
 
     output = args.output.resolve()
-    if output.is_relative_to(data.parent):
+    install = data.parent if data.name == "NuclearOption_Data" else data
+    if output.is_relative_to(install):
         parser.error("Choose an output folder outside the game installation.")
     output.mkdir(parents=True, exist_ok=True)
     print(f"Output: {output}", flush=True)
     if not args.raw:
         save_stl(output / "stand.stl", stand())
         save_stl(output / "clip.stl", spring_clip())
-        sample = box((-7, -4, 0), (7, 4, 3.2))
-        save_stl(output / "fit-test.stl", cut_sockets(sample, [(0, 0)], True, 1))
+        sample = box((-4, -7, 0), (4, 7, 3.2))
+        save_stl(output / "fit-test.stl", cut_sockets(sample, [(0, 0)], 1))
+    failures = []
     for category, key, name, unit in models:
-        for suffix, parts in variants(category, unit):
-            folder = re.sub(r'[<>:"/\\|?*]', "_", name) + suffix
-            export_model(parts, output / folder, args, key)
+        try:
+            for suffix, parts in variants(category, unit):
+                folder = re.sub(r'[<>:"/\\|?*]', "_", name) + suffix
+                if args.raw:
+                    folder += " (raw)"
+                export_model(parts, output / folder, args, key)
+        except (ValueError, RuntimeError) as error:
+            failures.append(f"{name}: {error}")
+    if failures:
+        raise SystemExit("Failed exports:\n" + "\n".join(failures))
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RuntimeError) as error:
         raise SystemExit(str(error))

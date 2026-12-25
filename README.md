@@ -11,7 +11,7 @@ python -m pip install -r requirements.txt
 python nuclear_option_stl.py "C:\Program Files (x86)\Steam\steamapps\common\Nuclear Option"
 ```
 
-Use your game folder, or omit it to find Steam automatically. Look in `output` for one folder per model and pose, each scaled to 150 mm nose to tail. Allow about 2 GB for the full set. Folders that already contain STLs are skipped. For a fresh set, add `--output "my-prints"`.
+Use your game folder, or omit it to find Steam automatically. Look in `output` for one folder per model and pose, each 150 mm long including any overhanging blades or stores. Allow 2.2 GB for the full set. Existing model folders and shared files are skipped. For a fresh set after changing settings or updating the script, add `--output "fresh-prints"`.
 
 For one model at a different size:
 
@@ -34,11 +34,17 @@ The Alkyon has swept and unswept wings, the Ibis has folded and unfolded rotors,
 
 ## Snap the halves together
 
-Test the fit before printing a model. Print two copies of `fit-test.stl` and one `clip.stl` as oriented, without supports. Try PETG for the flexible clip. Press it halfway into one test block, then press the other block on. The clip is designed to flex and catch without glue. Fit depends on your printer and material.
+Test the fit before printing a model. Print two copies of `fit-test.stl` and one `clip.stl` as oriented, without supports. Try PETG for the flexible clip. Press it halfway into one test block, then press the other block on. The clip is designed to flex and catch without glue. If the first layer spreads into the slot, use your slicer's elephant foot compensation before adjusting the fit. If necessary, scale only the clip's width (Y) a few percent down for a looser fit or up for a tighter one.
 
-For a model, print **two copies of `clip.stl`** and the two matching halves. Import the halves as separate objects, cut faces down. Start with a 0.4 mm nozzle and 0.2 mm layers. Use supports for overhangs, but keep the clip pockets clear. In OrcaSlicer, turn on **Don't support bridges** and check the first layers in the preview. Use **Tree (auto)** supports for both versions of the 30mm Rotary Cannon (1200 rounds) and the plain Q-4D Hammerhead.
+For a model, print **two copies of `clip.stl`** and the two matching halves. Import the halves as separate objects, cut faces down. Start with a 0.4 mm nozzle and 0.2 mm layers. Use supports for overhangs, but keep the clip pockets clear. In OrcaSlicer, turn on **Don't support bridges** and check the first layers in the preview.
 
-Remove supports, seat a clip halfway into each pocket on one half, then align the other half and press near the clips. Don't force thin wings or rotors. The clips and stand stay the same size at every export scale. Use `--length` or `--scale` instead of resizing just the model in your slicer. If a model is too small for two clips, use its one-piece STL.
+Start with **Normal (auto)** supports. These pairs were sliced with **Tree (auto)** instead:
+
+- Plain and display: 25mm Rotary Cannon (460 rounds) and 30mm Rotary Cannon (1200 rounds).
+- Plain only: Q-4D Hammerhead and clean VL-49 Tarantula.
+- Display only: 57mm Cannon (50 rounds) and VT-7 Vagrant (default loadout).
+
+Remove supports, seat a clip halfway into each pocket on one half, then align the other half and press near the clips. Don't force thin wings or rotors. The clips and stand stay the same size at every export scale. Use `--length` or `--scale` instead of resizing just the model in your slicer. If a model has no room for two clips, the script names it and saves flat halves for gluing. Use its one-piece STL to avoid glue.
 
 ## What it reads and writes
 
@@ -50,6 +56,6 @@ Tested with Nuclear Option 0.35.4. The script uses the highest-detail exterior, 
 
 The script builds a skin around the triangles, keeps the largest connected outer surface and restores the requested length. `--thickness 1` sets a nominal 1 mm skin in print space. This rounds edges and can close narrow gaps. Very large models use a coarser grid. Detached details can disappear.
 
-`--raw` exports only the original open surfaces for editing, without splitting or adding a stand. Even a slicer's hole repair can leave gaps through the raw wings.
+`--raw` exports only the original open surfaces for editing into separate `(raw)` folders, without splitting or adding a stand. Even a slicer's hole repair can leave gaps through the raw wings.
 
 No game content is included. Keep exported models for personal use. MeshLib's pip distribution is licensed for noncommercial, evaluation and educational use.
